@@ -1,0 +1,224 @@
+x-airflow-common: &airflow-common
+  image: apache/airflow:2.9.3-python3.11
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__FERNET_KEY: "46BKJoQYlPPOexq0OhDZnIlNepKFf87WFwLbfzqDDho="
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__API__AUTH_BACKENDS: "airflow.api.auth.backend.basic_auth"
+    AIRFLOW__API__SECRET_KEY: "my-super-secret-key-2024-12345"
+    AIRFLOW__WEBSERVER__DEFAULT_UI_TIMEZONE: "Europe/Brussels"
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: "Europe/Brussels"
+    # Configuration des logs - CORRECTION
+    AIRFLOW__LOGGING__REMOTE_LOGGING: "False"
+    AIRFLOW__LOGGING__TASK_LOG_READER: "airflow.utils.log.file_task_handler"
+    AIRFLOW__WEBSERVER__LOG_FETCH_TIMEOUT_SEC: "10"
+    AIRFLOW__LOGGING__LOGGING_LEVEL: "INFO"
+    # Connexions
+    MONGO_URI: "mongodb://mongo:27017"
+    MONGO_DB: "bce_db"
+    HDFS_URL: "http://namenode:9870"
+    HDFS_USER: "root"
+    TOR_PROXIES: "socks5://tor1:9050,socks5://tor2:9050,socks5://tor3:9050"
+    _PIP_ADDITIONAL_REQUIREMENTS: "pymongo==4.8.0 requests==2.32.3 hdfs==2.7.3 PySocks==1.7.1 beautifulsoup4==4.12.2 playwright==1.40.0 pandas==2.1.4"
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./scripts:/opt/airflow/scripts
+    - ./data:/opt/airflow/data
+    - airflow_logs:/opt/airflow/logs
+  depends_on:
+    postgres:
+      condition: service_healthy
+    mongo:
+      condition: service_started
+    namenode:
+      condition: service_started
+
+services:
+
+  # ── PostgreSQL ──────────────────────────────────────────────────────
+  postgres:
+    image: postgres:15
+    container_name: postgres_airflow
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 5
+    restart: always
+    networks:
+      - bce_network
+
+  # ── MongoDB ──────────────────────────────────────────────────────
+  mongo:
+    image: mongo:7
+    container_name: mongodb_bce
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+      - ./scripts/init-mongo.js:/docker-entrypoint-initdb.d/init-mongo.js
+    restart: always
+    networks:
+      - bce_network
+
+  # ── HDFS Namenode ────────────────────────────────────────────────
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: hadoop_namenode
+    environment:
+      - CLUSTER_NAME=bce_cluster
+    env_file:
+      - ./hadoop.env
+    ports:
+      - "9870:9870"
+      - "9000:9000"
+    volumes:
+      - hdfs_namenode:/hadoop/dfs/name
+    restart: always
+    networks:
+      - bce_network
+
+  # ── HDFS Datanode ──────────────────────────────────────────────────
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: hadoop_datanode
+    environment:
+      - SERVICE_PRECONDITION=namenode:9870
+    env_file:
+      - ./hadoop.env
+    ports:
+      - "9864:9864"
+    volumes:
+      - hdfs_datanode:/hadoop/dfs/data
+    depends_on:
+      - namenode
+    restart: always
+    networks:
+      - bce_network
+
+  # ── Proxy Tor 1 ────────────────────────────────────────────────────
+  tor1:
+    image: dperson/torproxy
+    container_name: tor1
+    restart: unless-stopped
+    ports:
+      - "9050:9050"
+      - "9051:9051"
+    environment:
+      - CONTROL_PASSWORD=mypass
+    networks:
+      - bce_network
+
+  # ── Proxy Tor 2 ────────────────────────────────────────────────────
+  tor2:
+    image: dperson/torproxy
+    container_name: tor2
+    restart: unless-stopped
+    ports:
+      - "9052:9050"
+      - "9053:9051"
+    environment:
+      - CONTROL_PASSWORD=mypass
+    networks:
+      - bce_network
+
+  # ── Proxy Tor 3 ────────────────────────────────────────────────────
+  tor3:
+    image: dperson/torproxy
+    container_name: tor3
+    restart: unless-stopped
+    ports:
+      - "9054:9050"
+      - "9055:9051"
+    environment:
+      - CONTROL_PASSWORD=mypass
+    networks:
+      - bce_network
+
+  # ── Mongo Express ──────────────────────────────────────────────────
+  mongo-express:
+    image: mongo-express:1.0.2
+    container_name: mongo_express
+    environment:
+      ME_CONFIG_MONGODB_SERVER: mongo
+      ME_CONFIG_BASICAUTH: "false"
+    ports:
+      - "8081:8081"
+    depends_on:
+      - mongo
+    restart: always
+    networks:
+      - bce_network
+
+  # ── Airflow Init ──────────────────────────────────────────────────
+  airflow-init:
+    <<: *airflow-common
+    container_name: airflow_init
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        mkdir -p /opt/airflow/logs/scheduler /opt/airflow/logs/dag_processor
+        airflow db migrate
+        airflow users create \
+          --username admin --password admin \
+          --firstname Admin --lastname User \
+          --role Admin \
+          --email admin@example.com || true
+    restart: "no"
+    networks:
+      - bce_network
+
+  # ── Airflow Webserver ──────────────────────────────────────────────
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: airflow_webserver
+    command: webserver
+    ports:
+      - "8080:8080"
+      - "8793:8793"  # Port pour les logs - CORRECTION
+    depends_on:
+      - postgres
+      - mongo
+      - namenode
+      - airflow-init
+    restart: always
+    networks:
+      - bce_network
+
+  # ── Airflow Scheduler ──────────────────────────────────────────────
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: airflow_scheduler
+    command: scheduler
+    depends_on:
+      - postgres
+      - mongo
+      - namenode
+      - airflow-init
+    restart: always
+    networks:
+      - bce_network
+
+networks:
+  bce_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+    driver: local
+  mongo_data:
+    driver: local
+  airflow_logs:
+    driver: local
+  hdfs_namenode:
+    driver: local
+  hdfs_datanode:
+    driver: local
