@@ -22,3 +22,19 @@ Pipeline de collecte de données des entreprises belges (BNB + Notaire)
 
 ```bash
 ./start.sh
+
+### 2- INGESTION SILVER
+
+Les fichiers CSV sont trop volumineux pour GitHub. Téléchargez-les ici :
+- Placez les fichiers dans le dossier `data/`
+
+Fichiers nécessaires :
+- enterprise.csv
+- activity.csv
+- denomination.csv
+- address.csv
+- contact.csv
+- establishment.csv
+- meta.csv
+- branch.csv
+- code.csv
