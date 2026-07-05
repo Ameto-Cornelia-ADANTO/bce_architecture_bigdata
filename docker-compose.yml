@@ -182,6 +182,7 @@ services:
     command: webserver
     ports:
       - "8080:8080"
+      - "8083:8083" 
     depends_on:
       - postgres
       - mongo

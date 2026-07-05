@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>BCE Data Pipeline</title>
+    <style>
+        body { font-family: Arial; margin: 40px auto; max-width: 900px; padding: 0 20px; }
+        .card { border: 1px solid #ddd; padding: 20px; margin: 10px 0; border-radius: 8px; }
+        h1 { color: #2c3e50; }
+        .result-item { cursor: pointer; }
+        .result-item:hover { background: #f5f5f5; }
+        .badge { display: inline-block; padding: 2px 10px; border-radius: 12px; font-size: 12px; color: white; }
+        .badge-na { background: #999; }
+        table { border-collapse: collapse; width: 100%; margin-top: 10px; }
+        th, td { border: 1px solid #ddd; padding: 8px; text-align: right; font-size: 13px; }
+        th:first-child, td:first-child { text-align: left; }
+        th { background: #f0f4fa; }
+        .back-link { cursor: pointer; color: #2c3e50; text-decoration: underline; }
+        .field-missing { color: #999; font-style: italic; }
+        .section-title { color: #2c3e50; margin-top: 24px; }
+    </style>
+</head>
+<body>
+    <h1>🏨 BCE Data Pipeline - Hôtels</h1>
+    <div id="app">Chargement...</div>
+    <script>
+        const API_URL = 'https://psychic-waddle-v6969pxwqgj4fwx79-8083.app.github.dev';
+
+        async function loadStats() {
+            try {
+                const res = await fetch(API_URL + '/api/stats');
+                const data = await res.json();
+                renderHome(data);
+            } catch (e) {
+                document.getElementById('app').innerHTML = '❌ Erreur de connexion à l\'API';
+            }
+        }
+
+        function renderHome(stats) {
+            document.getElementById('app').innerHTML = `
+                <div class="card">
+                    <h3>📊 Statistiques</h3>
+                    <p><strong>Entreprises:</strong> ${stats.total_enterprises}</p>
+                    <p><strong>Hôtels avec données:</strong> ${stats.total_hotels_with_gold}</p>
+                </div>
+                <div class="card">
+                    <h3>🔍 Rechercher un hôtel</h3>
+                    <input type="text" id="searchInput" placeholder="Numéro BCE ou nom" style="width: 300px; padding: 8px;">
+                    <button onclick="searchHotel()" style="padding: 8px 16px;">Rechercher</button>
+                    <div id="results"></div>
+                </div>
+            `;
+            document.getElementById('searchInput').addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') searchHotel();
+            });
+        }
+
+        async function searchHotel() {
+            const q = document.getElementById('searchInput').value;
+            if (!q) return;
+            try {
+                const res = await fetch(API_URL + '/api/search?q=' + encodeURIComponent(q));
+                const data = await res.json();
+                const resultsDiv = document.getElementById('results');
+                if (data.total === 0) {
+                    resultsDiv.innerHTML = '<p>Aucun résultat</p>';
+                    return;
+                }
+                let html = '<h4>Résultats:</h4>';
+                for (const r of data.results) {
+                    html += `
+                        <div class="card result-item" onclick="showDetail('${r.enterprise_number}')">
+                            <strong>${r.enterprise_number}</strong> - ${r.name || 'N/A'}
+                            <br>Statut: ${r.status || 'N/A'} | Forme: ${r.juridical_form_label || 'N/A'}
+                        </div>
+                    `;
+                }
+                resultsDiv.innerHTML = html;
+            } catch (e) {
+                document.getElementById('results').innerHTML = '❌ Erreur';
+            }
+        }
+
+        function field(value, unit) {
+            if (value === null || value === undefined || Number.isNaN(value)) {
+                return '<span class="field-missing">-</span>';
+            }
+            return unit ? `${value} ${unit}` : value;
+        }
+
+        function formatAddress(addr) {
+            if (!addr) return '<span class="field-missing">-</span>';
+            const parts = [
+                [addr.street, addr.number].filter(Boolean).join(' '),
+                [addr.postal_code, addr.city].filter(Boolean).join(' '),
+                addr.country,
+            ].filter(Boolean);
+            return parts.join(', ');
+        }
+
+        function fmtEuro(v) {
+            if (v === null || v === undefined || Number.isNaN(v)) return null;
+            return new Intl.NumberFormat('fr-BE', { maximumFractionDigits: 0 }).format(v) + ' €';
+        }
+
+        function fmtEuroShort(v) {
+            const abs = Math.abs(v);
+            const sign = v < 0 ? '-' : '';
+            if (abs >= 1000000) return sign + (abs / 1000000).toFixed(1).replace('.0', '') + 'M€';
+            if (abs >= 1000) return sign + (abs / 1000).toFixed(0) + 'k€';
+            return sign + abs.toFixed(0) + '€';
+        }
+
+        // Graphique multi-series en SVG pur (CA, Marge brute, Resultat net)
+        // Gere les valeurs negatives (barres sous la ligne zero) et les annees manquantes.
+        function renderCAChart(years) {
+            const sorted = [...years].sort((a, b) => a.year - b.year);
+            const series = [
+                { key: 'ca', label: 'CA', color: '#1E2761' },
+                { key: 'marge_brute', label: 'Marge brute', color: '#5B9BD5' },
+                { key: 'resultat_net', label: 'Résultat net', color: '#E07B39' },
+            ];
+
+            const allValues = sorted.flatMap(y => series.map(s => y[s.key]))
+                .filter(v => v !== null && v !== undefined && !Number.isNaN(v));
+            if (allValues.length === 0) {
+                return '<p class="field-missing">Pas de données financières disponibles.</p>';
+            }
+
+            const maxV = Math.max(...allValues, 0);
+            const minV = Math.min(...allValues, 0);
+            const W = 720, H = 320, padL = 65, padR = 15, padT = 30, padB = 34;
+            const plotH = H - padT - padB;
+            const zeroY = padT + (maxV / (maxV - minV || 1)) * plotH;
+            const scaleY = (v) => zeroY - (v / (maxV - minV || 1)) * plotH;
+
+            const groupCount = sorted.length;
+            const groupW = (W - padL - padR) / groupCount;
+            const barW = (groupW * 0.8) / series.length;
+
+            let bars = '';
+            sorted.forEach((y, gi) => {
+                const groupX = padL + gi * groupW + groupW * 0.1;
+                series.forEach((s, si) => {
+                    const v = y[s.key];
+                    if (v === null || v === undefined || Number.isNaN(v)) return;
+                    const x = groupX + si * barW;
+                    const yTop = Math.min(scaleY(v), zeroY);
+                    const h = Math.abs(scaleY(v) - zeroY);
+                    const labelY = v >= 0 ? yTop - 4 : yTop + h + 11;
+                    bars += `<rect x="${x}" y="${yTop}" width="${barW - 2}" height="${Math.max(h, 1)}" fill="${s.color}" rx="2"></rect>`;
+                    bars += `<text x="${x + (barW - 2) / 2}" y="${labelY}" font-size="9" text-anchor="middle" fill="#1B2140">${fmtEuroShort(v)}</text>`;
+                });
+                bars += `<text x="${groupX + (groupW * 0.8) / 2}" y="${H - padB + 16}" font-size="12" text-anchor="middle" fill="#5B6B8C">${y.year}</text>`;
+            });
+
+            const legend = series.map((s, i) => `
+                <span style="display:inline-flex;align-items:center;margin-right:14px;font-size:12px;color:#333;">
+                    <span style="display:inline-block;width:10px;height:10px;background:${s.color};border-radius:2px;margin-right:5px;"></span>
+                    ${s.label}
+                </span>
+            `).join('');
+
+            return `
+                <div style="margin-bottom:8px;">${legend}</div>
+                <svg viewBox="0 0 ${W} ${H}" style="width:100%; max-width:720px;">
+                    <line x1="${padL}" y1="${zeroY}" x2="${W - padR}" y2="${zeroY}" stroke="#999"></line>
+                    ${bars}
+                </svg>
+                <p style="font-size:11px;color:#999;margin-top:4px;">Échelle partagée : un résultat exceptionnel (ex. produit exceptionnel ponctuel) peut écraser visuellement les autres barres — voir tableau ci-dessous pour les valeurs exactes.</p>
+            `;
+        }
+
+        function renderRatiosTable(years) {
+            if (years.length === 0) {
+                return '<p class="field-missing">Pas de données financières disponibles.</p>';
+            }
+            const sorted = [...years].sort((a, b) => a.year - b.year);
+            let rows = sorted.map(y => {
+                const r = y.ratios || {};
+                return `
+                    <tr>
+                        <td>${y.year}</td>
+                        <td>${field(fmtEuro(y.ca))}</td>
+                        <td>${field(fmtEuro(y.marge_brute))}</td>
+                        <td>${field(fmtEuro(y.resultat_net))}</td>
+                        <td>${r.marge_nette_pct !== null && r.marge_nette_pct !== undefined ? r.marge_nette_pct.toFixed(1) + ' %' : field(null)}</td>
+                        <td>${r.roe_pct !== null && r.roe_pct !== undefined ? r.roe_pct.toFixed(1) + ' %' : field(null)}</td>
+                        <td>${r.taux_endettement_pct !== null && r.taux_endettement_pct !== undefined ? r.taux_endettement_pct.toFixed(1) + ' %' : field(null)}</td>
+                    </tr>
+                `;
+            }).join('');
+
+            return `
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Année</th><th>CA</th><th>Marge brute</th><th>Résultat net</th>
+                            <th>Marge nette</th><th>ROE</th><th>Endettement</th>
+                        </tr>
+                    </thead>
+                    <tbody>${rows}</tbody>
+                </table>
+            `;
+        }
+
+        function renderDocuments(years, enterpriseNumber) {
+            if (years.length === 0) return '<p class="field-missing">Aucun dépôt disponible.</p>';
+            const sorted = [...years].sort((a, b) => b.year - a.year);
+            return '<ul>' + sorted.map(y => `
+                <li>
+                    Exercice ${y.year} (${y.filing_ref || 'réf. inconnue'})
+                    — <a href="${API_URL}/api/enterprise/${enterpriseNumber}/document/${y.year}/pdf" target="_blank">télécharger le rapport (PDF)</a>
+                </li>
+            `).join('') + '</ul>';
+        }
+
+        async function showDetail(enterpriseNumber) {
+            document.getElementById('app').innerHTML = 'Chargement de la fiche...';
+            try {
+                const res = await fetch(API_URL + '/api/enterprise/' + encodeURIComponent(enterpriseNumber));
+                if (!res.ok) throw new Error('not found');
+                const d = await res.json();
+
+                document.getElementById('app').innerHTML = `
+                    <p class="back-link" onclick="loadStats()">← Retour à la recherche</p>
+                    <div class="card">
+                        <h2>${d.name || 'N/A'} <small style="color:#999;">(${d.enterprise_number})</small></h2>
+                        <p><strong>Statut:</strong> ${field(d.status)}
+                           &nbsp;|&nbsp; <strong>Forme juridique:</strong> ${field(d.juridical_form_label)}
+                           &nbsp;|&nbsp; <strong>Secteur:</strong> ${field(d.sector)}</p>
+                        <p><strong>Date de création:</strong> ${field(d.start_date)}</p>
+                        <p><strong>Nombre d'employés:</strong> ${field(d.employee_count)}</p>
+                        <p><strong>Adresse / Contact:</strong> ${formatAddress(d.address)}</p>
+                        <p><strong>Activités NACE:</strong>
+                           ${d.activities.length ? d.activities.map(a => `${a.nace_code} - ${a.label || 'N/A'}`).join(', ') : '<span class="field-missing">-</span>'}</p>
+                    </div>
+
+                    <div class="card">
+                        <h3 class="section-title">📈 Chiffre d'affaires, marge brute & résultat net</h3>
+                        ${renderCAChart(d.years)}
+                    </div>
+
+                    <div class="card">
+                        <h3 class="section-title">📋 Ratios financiers</h3>
+                        ${renderRatiosTable(d.years)}
+                    </div>
+
+                    <div class="card">
+                        <h3 class="section-title">📄 Documents & publications</h3>
+                        ${renderDocuments(d.years, d.enterprise_number)}
+                    </div>
+                `;
+            } catch (e) {
+                document.getElementById('app').innerHTML = `
+                    <p class="back-link" onclick="loadStats()">← Retour à la recherche</p>
+                    <p>❌ Impossible de charger la fiche de cette entreprise.</p>
+                `;
+            }
+        }
+
+        loadStats();
+    </script>
+</body>
+</html>

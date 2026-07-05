@@ -1,2 +1,23 @@
 *.csv
 data/*.csv
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Logs
+logs/
+*.log
+
+# Data volumes / exports locaux
+gold_export.csv
+*.csv.temp*
+
+# Environnements virtuels
+venv/
+.venv/
+
+# Sauvegardes
+*.bak
+docker-compose.yml.bak
